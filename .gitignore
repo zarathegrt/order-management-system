@@ -1,0 +1,23 @@
+# Maven / Spring Boot build output
+order-service/target/
+*.jar
+*.war
+*.class
+*.log
+
+# Node / Vite build output
+order-frontend/node_modules/
+order-frontend/dist/
+order-frontend/dist-ssr/
+*.local
+
+# Environment & secrets
+.env
+.env.*
+
+# IDE / OS files
+.vscode/
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
