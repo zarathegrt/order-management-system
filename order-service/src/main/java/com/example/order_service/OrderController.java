@@ -2,7 +2,6 @@ package com.example.order_service;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -20,7 +19,6 @@ import java.util.concurrent.atomic.AtomicInteger;
  * REST controller exposing CRUD endpoints for orders and publishing events to Kafka.
  */
 @RestController
-@CrossOrigin(origins = "http://localhost:5173")
 public class OrderController {
 
     private final List<Order> orders = new ArrayList<>();
