@@ -5,7 +5,6 @@ import {
   fetchCurrentUser,
   logoutUser,
 } from "./lib/api.js";
-import LandingPage from "./pages/LandingPage.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 import SignupPage from "./pages/SignupPage.jsx";
 import GoogleRoleSelectPage from "./pages/GoogleRoleSelectPage.jsx";
@@ -106,7 +105,7 @@ export default function App() {
   const handleUnauthorized = useCallback(() => {
     setUser(null);
     setFlashMessage("");
-    navigate("/login/producer", { replace: true });
+    navigate("/login", { replace: true });
   }, [navigate]);
 
   if (!authReady) {
@@ -130,20 +129,20 @@ export default function App() {
     );
   }
 
+  const renderLogin = (initialRole) => (
+    <LoginPage
+      initialRole={initialRole}
+      googleOAuthEnabled={googleOAuthEnabled}
+      onLoginSuccess={handleLoginSuccess}
+      onNavigate={navigate}
+      flashMessage={flashMessage}
+      onClearFlash={() => setFlashMessage("")}
+    />
+  );
+
   // Direct route matching with strict client-side guards (backed by Spring Security on the server)
   if (path === "/producer/dashboard") {
-    if (!user) {
-      return (
-        <LoginPage
-          portalRole="PRODUCER"
-          googleOAuthEnabled={googleOAuthEnabled}
-          onLoginSuccess={handleLoginSuccess}
-          onNavigate={navigate}
-          flashMessage={flashMessage}
-          onClearFlash={() => setFlashMessage("")}
-        />
-      );
-    }
+    if (!user) return renderLogin("PRODUCER");
     if (user.role !== "PRODUCER") {
       return (
         <AccessDeniedPage
@@ -164,18 +163,7 @@ export default function App() {
   }
 
   if (path === "/consumer/dashboard") {
-    if (!user) {
-      return (
-        <LoginPage
-          portalRole="CONSUMER"
-          googleOAuthEnabled={googleOAuthEnabled}
-          onLoginSuccess={handleLoginSuccess}
-          onNavigate={navigate}
-          flashMessage={flashMessage}
-          onClearFlash={() => setFlashMessage("")}
-        />
-      );
-    }
+    if (!user) return renderLogin("CONSUMER");
     if (user.role !== "CONSUMER") {
       return (
         <AccessDeniedPage
@@ -212,16 +200,7 @@ export default function App() {
         />
       );
     }
-    return (
-      <LoginPage
-        portalRole="PRODUCER"
-        googleOAuthEnabled={googleOAuthEnabled}
-        onLoginSuccess={handleLoginSuccess}
-        onNavigate={navigate}
-        flashMessage={flashMessage}
-        onClearFlash={() => setFlashMessage("")}
-      />
-    );
+    return renderLogin("PRODUCER");
   }
 
   if (path === "/login/consumer") {
@@ -241,19 +220,10 @@ export default function App() {
         />
       );
     }
-    return (
-      <LoginPage
-        portalRole="CONSUMER"
-        googleOAuthEnabled={googleOAuthEnabled}
-        onLoginSuccess={handleLoginSuccess}
-        onNavigate={navigate}
-        flashMessage={flashMessage}
-        onClearFlash={() => setFlashMessage("")}
-      />
-    );
+    return renderLogin("CONSUMER");
   }
 
-  if (path === "/signup/producer") {
+  if (path === "/signup" || path === "/signup/producer") {
     return (
       <SignupPage
         defaultRole="PRODUCER"
@@ -275,21 +245,8 @@ export default function App() {
     );
   }
 
-  if (path === "/complete-google-signup" && !user) {
-    return (
-      <LoginPage
-        portalRole="PRODUCER"
-        googleOAuthEnabled={googleOAuthEnabled}
-        onLoginSuccess={handleLoginSuccess}
-        onNavigate={navigate}
-        flashMessage={flashMessage}
-        onClearFlash={() => setFlashMessage("")}
-      />
-    );
-  }
-
-  // Signed-in users visiting "/" go straight to their authorized dashboard
-  if (user && path === "/") {
+  // Signed-in users visiting "/" or "/login" go straight to their authorized dashboard
+  if (user) {
     return user.role === "CONSUMER" ? (
       <ConsumerDashboard
         user={user}
@@ -305,5 +262,6 @@ export default function App() {
     );
   }
 
-  return <LandingPage onNavigate={navigate} />;
+  // Unified login experience for "/", "/login", "/complete-google-signup", and any fallback route
+  return renderLogin("PRODUCER");
 }

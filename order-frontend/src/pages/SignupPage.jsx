@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AuthLayout from "../components/AuthLayout.jsx";
 import PasswordField from "../components/PasswordField.jsx";
+import RoleToggle from "../components/RoleToggle.jsx";
 import { IconGoogle } from "../components/Icons.jsx";
 import { GOOGLE_OAUTH_URL, registerUser } from "../lib/api.js";
+import { OAUTH_ROLE_KEY } from "./LoginPage.jsx";
 
 const USERNAME_REGEX = /^[A-Za-z0-9._-]+$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -25,7 +27,14 @@ export default function SignupPage({
   const [submitting, setSubmitting] = useState(false);
 
   const isConsumer = role === "CONSUMER";
+  const roleLabel = isConsumer ? "Consumer" : "Producer";
   const loginPath = isConsumer ? "/login/consumer" : "/login/producer";
+
+  useEffect(() => {
+    if (defaultRole === "PRODUCER" || defaultRole === "CONSUMER") {
+      setRole(defaultRole);
+    }
+  }, [defaultRole]);
 
   const validate = () => {
     const next = {};
@@ -35,7 +44,8 @@ export default function SignupPage({
     if (username.trim().length < 3 || username.trim().length > 50) {
       next.username = "Username must be between 3 and 50 characters.";
     } else if (!USERNAME_REGEX.test(username.trim())) {
-      next.username = "Only letters, numbers, dots, underscores, and hyphens are allowed.";
+      next.username =
+        "Only letters, numbers, dots, underscores, and hyphens are allowed.";
     }
     if (!EMAIL_REGEX.test(email.trim())) {
       next.email = "Please enter a valid email address.";
@@ -55,6 +65,19 @@ export default function SignupPage({
   const clearFieldError = (field) => {
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: undefined }));
+    }
+  };
+
+  const handleRoleChange = (nextRole) => {
+    if (nextRole === role || submitting) return;
+    setRole(nextRole);
+    clearFieldError("role");
+    if (window.location.pathname.startsWith("/signup/")) {
+      window.history.replaceState(
+        {},
+        "",
+        nextRole === "CONSUMER" ? "/signup/consumer" : "/signup/producer"
+      );
     }
   };
 
@@ -79,7 +102,7 @@ export default function SignupPage({
       });
       onSignupSuccess(
         role,
-        `Account created successfully for ${role === "CONSUMER" ? "Consumer" : "Producer"} access. Please sign in.`
+        `Account created successfully for ${roleLabel} access. Please sign in.`
       );
     } catch (err) {
       if (err.fields && Object.keys(err.fields).length > 0) {
@@ -99,16 +122,36 @@ export default function SignupPage({
       );
       return;
     }
+    try {
+      sessionStorage.setItem(OAUTH_ROLE_KEY, role);
+    } catch {
+      // Ignore storage errors
+    }
     window.location.href = GOOGLE_OAUTH_URL;
   };
 
   return (
     <AuthLayout
-      portalRole={role}
-      title="Create Account"
-      subtitle="Register once with your email address and select your permanent role."
+      title="Create your account"
+      subtitle="Register once and choose your permanent OrderFlow role."
       onNavigate={onNavigate}
+      wide
     >
+      <div className="auth-role-wrap">
+        <RoleToggle
+          value={role}
+          onChange={handleRoleChange}
+          disabled={submitting}
+          ariaLabel="Sign up as Producer or Consumer"
+        />
+        <p className="auth-role-caption">
+          {isConsumer
+            ? "Stream and inspect live events from the Kafka orders topic."
+            : "Create, manage, and publish order events to Kafka."}
+        </p>
+        {errors.role && <span className="form-error">{errors.role}</span>}
+      </div>
+
       {formError && (
         <div className="alert alert-error auth-alert" role="alert">
           <div className="alert-content">{formError}</div>
@@ -118,12 +161,12 @@ export default function SignupPage({
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
         <div className="form-group">
           <label className="form-label" htmlFor="signup-name">
-            Full Name
+            Full name
           </label>
           <input
             id="signup-name"
             type="text"
-            className={`form-input ${errors.name ? "invalid" : ""}`}
+            className={`form-input auth-input ${errors.name ? "invalid" : ""}`}
             placeholder="Jane Doe"
             value={name}
             autoComplete="name"
@@ -144,7 +187,7 @@ export default function SignupPage({
             <input
               id="signup-username"
               type="text"
-              className={`form-input ${errors.username ? "invalid" : ""}`}
+              className={`form-input auth-input ${errors.username ? "invalid" : ""}`}
               placeholder="janedoe"
               value={username}
               autoComplete="username"
@@ -154,18 +197,20 @@ export default function SignupPage({
                 clearFieldError("username");
               }}
             />
-            {errors.username && <span className="form-error">{errors.username}</span>}
+            {errors.username && (
+              <span className="form-error">{errors.username}</span>
+            )}
           </div>
 
           <div className="form-group">
             <label className="form-label" htmlFor="signup-email">
-              Email Address
+              Email address
             </label>
             <input
               id="signup-email"
               type="email"
-              className={`form-input ${errors.email ? "invalid" : ""}`}
-              placeholder="jane@example.com"
+              className={`form-input auth-input ${errors.email ? "invalid" : ""}`}
+              placeholder="name@company.com"
               value={email}
               autoComplete="email"
               disabled={submitting}
@@ -178,37 +223,6 @@ export default function SignupPage({
           </div>
         </div>
 
-        <div className="form-group">
-          <span className="form-label">Account Role (permanent)</span>
-          <div className="role-selector">
-            <button
-              type="button"
-              className={`role-option ${role === "PRODUCER" ? "selected producer" : ""}`}
-              onClick={() => {
-                setRole("PRODUCER");
-                clearFieldError("role");
-              }}
-              disabled={submitting}
-            >
-              <strong>Producer</strong>
-              <span>Submit orders to Kafka</span>
-            </button>
-            <button
-              type="button"
-              className={`role-option ${role === "CONSUMER" ? "selected consumer" : ""}`}
-              onClick={() => {
-                setRole("CONSUMER");
-                clearFieldError("role");
-              }}
-              disabled={submitting}
-            >
-              <strong>Consumer</strong>
-              <span>View live Kafka events</span>
-            </button>
-          </div>
-          {errors.role && <span className="form-error">{errors.role}</span>}
-        </div>
-
         <PasswordField
           id="signup-password"
           label="Password"
@@ -217,7 +231,7 @@ export default function SignupPage({
           error={errors.password}
           disabled={submitting}
           autoComplete="new-password"
-          hint="Use at least 8 characters. Stored securely with BCrypt hashing."
+          hint="At least 8 characters. Secured with BCrypt hashing."
           onChange={(e) => {
             setPassword(e.target.value);
             clearFieldError("password");
@@ -226,7 +240,7 @@ export default function SignupPage({
 
         <PasswordField
           id="signup-confirm-password"
-          label="Confirm Password"
+          label="Confirm password"
           placeholder="Re-enter your password"
           value={confirmPassword}
           error={errors.confirmPassword}
@@ -240,13 +254,13 @@ export default function SignupPage({
 
         <button
           type="submit"
-          className={`btn btn-full ${isConsumer ? "btn-consumer" : "btn-primary"}`}
+          className={`btn auth-submit-btn btn-full ${
+            isConsumer ? "btn-navy" : "btn-primary"
+          }`}
           disabled={submitting}
         >
           {submitting && <span className="spinner spinner-sm spinner-light" />}
-          {submitting
-            ? "Creating account..."
-            : `Sign Up as ${isConsumer ? "Consumer" : "Producer"}`}
+          {submitting ? "Creating account..." : `Sign up as ${roleLabel}`}
         </button>
       </form>
 
@@ -256,12 +270,12 @@ export default function SignupPage({
 
       <button
         type="button"
-        className="btn btn-google btn-full"
+        className="btn btn-google auth-google-btn btn-full"
         onClick={handleGoogleSignIn}
         disabled={submitting}
       >
         <IconGoogle />
-        Continue with Google
+        <span>Continue with Google</span>
       </button>
 
       <div className="auth-links">
@@ -272,7 +286,7 @@ export default function SignupPage({
             className="text-link"
             onClick={() => onNavigate(loginPath)}
           >
-            Sign in here
+            Sign in
           </button>
         </p>
       </div>

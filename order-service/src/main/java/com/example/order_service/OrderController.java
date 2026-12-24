@@ -1,7 +1,9 @@
 package com.example.order_service;
 
+import com.example.order_service.security.CustomUserDetails;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -48,7 +50,7 @@ public class OrderController {
      * POST /orders - Create a new order and publish an event to Kafka.
      */
     @PostMapping("/orders")
-    public ResponseEntity<?> createOrder(@RequestBody Order request) {
+    public ResponseEntity<?> createOrder(@RequestBody Order request, Authentication authentication) {
         if (request == null || request.getProduct() == null || request.getProduct().trim().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Product name is required."));
         }
@@ -66,8 +68,13 @@ public class OrderController {
             orders.add(newOrder);
         }
 
-        // Publish order-created event to Kafka topic "orders"
-        orderProducer.sendOrderEvent(newOrder);
+        CustomUserDetails producer = (authentication != null
+                && authentication.getPrincipal() instanceof CustomUserDetails details)
+                ? details
+                : null;
+
+        // Publish structured order-created event to Kafka topic "orders"
+        orderProducer.sendOrderEvent(newOrder, producer);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(newOrder);
     }

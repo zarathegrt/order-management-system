@@ -1,11 +1,32 @@
 import { useState } from "react";
 import AuthLayout from "../components/AuthLayout.jsx";
 import { IconRadio, IconSend } from "../components/Icons.jsx";
-import { logoutUser, selectGoogleRole } from "../lib/api.js";
+import { selectGoogleRole } from "../lib/api.js";
+import { OAUTH_ROLE_KEY } from "./LoginPage.jsx";
+
+function getPreferredOAuthRole() {
+  try {
+    const stored = sessionStorage.getItem(OAUTH_ROLE_KEY);
+    if (stored === "CONSUMER" || stored === "PRODUCER") {
+      return stored;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return "PRODUCER";
+}
+
+function clearPreferredOAuthRole() {
+  try {
+    sessionStorage.removeItem(OAUTH_ROLE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 /**
  * Shown once to newly signed-in Google OAuth users whose account has no role yet.
- * Role assignment is permanent and cannot be changed on subsequent logins.
+ * Preselects the role chosen on the login/signup card, and locks it permanently once confirmed.
  */
 export default function GoogleRoleSelectPage({
   user,
@@ -13,9 +34,11 @@ export default function GoogleRoleSelectPage({
   onLogout,
   onNavigate,
 }) {
-  const [selectedRole, setSelectedRole] = useState("PRODUCER");
+  const [selectedRole, setSelectedRole] = useState(getPreferredOAuthRole);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const isConsumer = selectedRole === "CONSUMER";
 
   const handleConfirm = async (event) => {
     event.preventDefault();
@@ -24,23 +47,25 @@ export default function GoogleRoleSelectPage({
 
     try {
       const updatedUser = await selectGoogleRole(selectedRole);
+      clearPreferredOAuthRole();
       onRoleAssigned(updatedUser);
     } catch (err) {
-      setError(err.message || "Could not complete registration. Please try again.");
+      setError(
+        err.message || "Could not complete registration. Please try again."
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleCancel = async () => {
-    await logoutUser();
-    onLogout();
+    clearPreferredOAuthRole();
+    await onLogout();
   };
 
   return (
     <AuthLayout
-      portalRole={selectedRole}
-      title="Select Your Role"
+      title="Select your role"
       subtitle={`Welcome, ${user.name}. Choose how you will use OrderFlow with ${user.email}.`}
       onNavigate={onNavigate}
     >
@@ -52,18 +77,20 @@ export default function GoogleRoleSelectPage({
 
       <div className="info-banner">
         Your role is permanently linked to your Google account and cannot be
-        changed simply by signing in again.
+        changed by signing in again.
       </div>
 
       <form className="auth-form" onSubmit={handleConfirm}>
         <div className="role-cards-stack">
           <button
             type="button"
-            className={`role-card-choice ${selectedRole === "PRODUCER" ? "selected producer" : ""}`}
+            className={`role-card-choice ${
+              !isConsumer ? "selected producer" : ""
+            }`}
             onClick={() => setSelectedRole("PRODUCER")}
             disabled={submitting}
           >
-            <span className="portal-card-icon portal-card-icon-producer">
+            <span className="role-choice-icon role-choice-icon-producer">
               <IconSend />
             </span>
             <div>
@@ -76,17 +103,19 @@ export default function GoogleRoleSelectPage({
 
           <button
             type="button"
-            className={`role-card-choice ${selectedRole === "CONSUMER" ? "selected consumer" : ""}`}
+            className={`role-card-choice ${
+              isConsumer ? "selected consumer" : ""
+            }`}
             onClick={() => setSelectedRole("CONSUMER")}
             disabled={submitting}
           >
-            <span className="portal-card-icon portal-card-icon-consumer">
+            <span className="role-choice-icon role-choice-icon-consumer">
               <IconRadio />
             </span>
             <div>
               <div className="role-choice-title">Consumer</div>
               <div className="role-choice-desc">
-                Stream and inspect live messages received from the Kafka orders topic.
+                Stream and inspect live messages from the Kafka orders topic.
               </div>
             </div>
           </button>
@@ -94,22 +123,24 @@ export default function GoogleRoleSelectPage({
 
         <button
           type="submit"
-          className={`btn btn-full ${selectedRole === "CONSUMER" ? "btn-consumer" : "btn-primary"}`}
+          className={`btn auth-submit-btn btn-full ${
+            isConsumer ? "btn-navy" : "btn-primary"
+          }`}
           disabled={submitting}
         >
           {submitting && <span className="spinner spinner-sm spinner-light" />}
           {submitting
             ? "Completing registration..."
-            : `Continue as ${selectedRole === "CONSUMER" ? "Consumer" : "Producer"}`}
+            : `Continue as ${isConsumer ? "Consumer" : "Producer"}`}
         </button>
 
         <button
           type="button"
-          className="btn btn-secondary btn-full"
+          className="btn btn-secondary auth-google-btn btn-full"
           onClick={handleCancel}
           disabled={submitting}
         >
-          Cancel and Sign Out
+          Cancel and sign out
         </button>
       </form>
     </AuthLayout>

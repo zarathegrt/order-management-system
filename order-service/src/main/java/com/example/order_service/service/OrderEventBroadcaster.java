@@ -20,7 +20,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Service
 public class OrderEventBroadcaster {
 
-    private static final int MAX_HISTORY = 50;
+    private static final int MAX_HISTORY = 100;
 
     private final List<SseEmitter> emitters = new CopyOnWriteArrayList<>();
     private final Deque<OrderEventDto> recentEvents = new ConcurrentLinkedDeque<>();
@@ -52,6 +52,7 @@ public class OrderEventBroadcaster {
     }
 
     public void broadcast(OrderEventDto event) {
+        recentEvents.removeIf(existing -> existing.eventId() == event.eventId());
         recentEvents.addFirst(event);
         while (recentEvents.size() > MAX_HISTORY) {
             recentEvents.pollLast();

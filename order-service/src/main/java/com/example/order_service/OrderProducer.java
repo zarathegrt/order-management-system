@@ -1,5 +1,7 @@
 package com.example.order_service;
 
+import com.example.order_service.security.CustomUserDetails;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.DescribeClusterResult;
@@ -18,7 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Publishes order-created events to the Apache Kafka "orders" topic.
+ * Publishes order-created events as structured JSON to the Apache Kafka "orders" topic.
  */
 @Service
 public class OrderProducer {
@@ -26,6 +28,7 @@ public class OrderProducer {
     public static final String TOPIC = "orders";
 
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final ObjectMapper objectMapper;
     private final String bootstrapServers;
 
     // Track the outcome of the most recent publish attempt for status reporting
@@ -35,28 +38,55 @@ public class OrderProducer {
 
     public OrderProducer(
             KafkaTemplate<String, String> kafkaTemplate,
+            ObjectMapper objectMapper,
             @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers) {
         this.kafkaTemplate = kafkaTemplate;
+        this.objectMapper = objectMapper;
         this.bootstrapServers = bootstrapServers;
     }
 
     /**
-     * Publishes an event message to the Kafka "orders" topic using the format:
-     * New Order: ID=4, Product=Monitor, Quantity=1
+     * Backwards-compatible overload without explicit producer metadata.
      */
     public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order) {
-        String message = String.format(
+        return sendOrderEvent(order, null);
+    }
+
+    /**
+     * Publishes a structured JSON order-created event to the Kafka "orders" topic
+     * containing order fields, producer identity (no secrets/emails), and timestamp.
+     */
+    public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order, CustomUserDetails producer) {
+        String summary = String.format(
                 "New Order: ID=%d, Product=%s, Quantity=%d",
                 order.getId(),
                 order.getProduct(),
                 order.getQuantity()
         );
 
-        CompletableFuture<SendResult<String, String>> future = kafkaTemplate.send(TOPIC, message);
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("orderId", order.getId());
+        envelope.put("product", order.getProduct());
+        envelope.put("quantity", order.getQuantity());
+        envelope.put("producerId", producer != null ? producer.getId() : null);
+        envelope.put("producerUsername", producer != null ? producer.getUsername() : "system");
+        envelope.put("producerName", producer != null ? producer.getName() : "System Producer");
+        envelope.put("createdAt", Instant.now().toString());
+        envelope.put("message", summary);
+
+        String payload;
+        try {
+            payload = objectMapper.writeValueAsString(envelope);
+        } catch (Exception ex) {
+            payload = summary;
+        }
+
+        String key = String.valueOf(order.getId());
+        CompletableFuture<SendResult<String, String>> future = kafkaTemplate.send(TOPIC, key, payload);
 
         future.whenComplete((result, ex) -> {
             if (ex == null) {
-                lastSentMessage = message;
+                lastSentMessage = summary;
                 lastSentAt = Instant.now().toString();
                 lastError = null;
                 System.out.printf(
@@ -64,14 +94,14 @@ public class OrderProducer {
                         TOPIC,
                         result.getRecordMetadata().partition(),
                         result.getRecordMetadata().offset(),
-                        message
+                        summary
                 );
             } else {
                 lastError = ex.getMessage();
                 System.err.printf(
                         "[Kafka] Failed to send message to topic '%s': %s | Error: %s%n",
                         TOPIC,
-                        message,
+                        summary,
                         ex.getMessage()
                 );
             }

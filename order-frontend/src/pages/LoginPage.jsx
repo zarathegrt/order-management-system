@@ -1,28 +1,61 @@
 import { useEffect, useState } from "react";
 import AuthLayout from "../components/AuthLayout.jsx";
 import PasswordField from "../components/PasswordField.jsx";
+import RoleToggle from "../components/RoleToggle.jsx";
 import { IconGoogle } from "../components/Icons.jsx";
 import { GOOGLE_OAUTH_URL, loginUser } from "../lib/api.js";
 
+const REMEMBER_KEY = "orderflow_remembered_login";
+export const OAUTH_ROLE_KEY = "orderflow_oauth_role";
+
+function readRemembered() {
+  try {
+    const raw = localStorage.getItem(REMEMBER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      return {
+        email: typeof parsed.email === "string" ? parsed.email : "",
+        role: parsed.role === "CONSUMER" ? "CONSUMER" : "PRODUCER",
+      };
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
+}
+
 export default function LoginPage({
-  portalRole,
+  initialRole,
   googleOAuthEnabled,
   onLoginSuccess,
   onNavigate,
   flashMessage,
   onClearFlash,
 }) {
-  const isConsumer = portalRole === "CONSUMER";
-  const portalLabel = isConsumer ? "Consumer" : "Producer";
-  const signupPath = isConsumer ? "/signup/consumer" : "/signup/producer";
-  const otherLoginPath = isConsumer ? "/login/producer" : "/login/consumer";
-  const otherPortalLabel = isConsumer ? "Producer" : "Consumer";
-
-  const [username, setUsername] = useState("");
+  const remembered = readRemembered();
+  const [role, setRole] = useState(
+    initialRole || remembered?.role || "PRODUCER"
+  );
+  const [email, setEmail] = useState(remembered?.email || "");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(Boolean(remembered?.email));
+  const [showForgotInfo, setShowForgotInfo] = useState(false);
+
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const isConsumer = role === "CONSUMER";
+  const roleLabel = isConsumer ? "Consumer" : "Producer";
+  const signupPath = isConsumer ? "/signup/consumer" : "/signup/producer";
+
+  // Keep selected role in sync when routed directly to /login/producer or /login/consumer
+  useEffect(() => {
+    if (initialRole === "PRODUCER" || initialRole === "CONSUMER") {
+      setRole(initialRole);
+    }
+  }, [initialRole]);
 
   // Surface Google OAuth redirect errors if present in the URL query string
   useEffect(() => {
@@ -34,10 +67,23 @@ export default function LoginPage({
     }
   }, []);
 
+  const handleRoleChange = (nextRole) => {
+    if (nextRole === role || submitting) return;
+    setRole(nextRole);
+    setFormError("");
+    if (window.location.pathname.startsWith("/login/")) {
+      window.history.replaceState(
+        {},
+        "",
+        nextRole === "CONSUMER" ? "/login/consumer" : "/login/producer"
+      );
+    }
+  };
+
   const validate = () => {
     const next = {};
-    if (!username.trim()) {
-      next.username = "Please enter your username or email.";
+    if (!email.trim()) {
+      next.email = "Please enter your email address.";
     }
     if (!password) {
       next.password = "Please enter your password.";
@@ -48,6 +94,7 @@ export default function LoginPage({
   const handleSubmit = async (event) => {
     event.preventDefault();
     setFormError("");
+    setShowForgotInfo(false);
     if (onClearFlash) onClearFlash();
 
     const validationErrors = validate();
@@ -58,14 +105,31 @@ export default function LoginPage({
 
     setSubmitting(true);
     try {
+      const trimmedEmail = email.trim();
       const user = await loginUser({
-        username: username.trim(),
+        username: trimmedEmail,
         password,
-        expectedRole: portalRole,
+        expectedRole: role,
       });
+
+      try {
+        if (rememberMe) {
+          localStorage.setItem(
+            REMEMBER_KEY,
+            JSON.stringify({ email: trimmedEmail, role })
+          );
+        } else {
+          localStorage.removeItem(REMEMBER_KEY);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
       onLoginSuccess(user);
     } catch (err) {
-      setFormError(err.message || "Unable to sign in. Please check your credentials.");
+      setFormError(
+        err.message || "Unable to sign in. Please check your credentials."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -73,26 +137,32 @@ export default function LoginPage({
 
   const handleGoogleSignIn = () => {
     setFormError("");
+    setShowForgotInfo(false);
     if (!googleOAuthEnabled) {
       setFormError(
         "Google OAuth 2.0 is not configured yet. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET environment variables and restart Spring Boot."
       );
       return;
     }
+    try {
+      sessionStorage.setItem(OAUTH_ROLE_KEY, role);
+    } catch {
+      // Ignore storage errors
+    }
     window.location.href = GOOGLE_OAUTH_URL;
   };
 
   return (
-    <AuthLayout
-      portalRole={portalRole}
-      title={`${portalLabel} Sign In`}
-      subtitle={
-        isConsumer
-          ? "Sign in to view real-time Kafka order events."
-          : "Sign in to manage orders and publish Kafka events."
-      }
-      onNavigate={onNavigate}
-    >
+    <AuthLayout subtitle="Sign in to continue to OrderFlow." onNavigate={onNavigate}>
+      <div className="auth-role-wrap">
+        <RoleToggle
+          value={role}
+          onChange={handleRoleChange}
+          disabled={submitting}
+          ariaLabel="Sign in as Producer or Consumer"
+        />
+      </div>
+
       {flashMessage && (
         <div className="alert alert-success auth-alert" role="status">
           <div className="alert-content">{flashMessage}</div>
@@ -105,33 +175,52 @@ export default function LoginPage({
         </div>
       )}
 
+      {showForgotInfo && (
+        <div className="auth-info-box" role="status">
+          <p>
+            Self-service password reset isn&apos;t enabled yet. Contact your
+            OrderFlow administrator to reset a local password, or use{" "}
+            <strong>Continue with Google</strong> if you registered with Google.
+          </p>
+          <button
+            type="button"
+            className="auth-info-dismiss"
+            onClick={() => setShowForgotInfo(false)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
         <div className="form-group">
-          <label className="form-label" htmlFor={`${portalLabel.toLowerCase()}-username`}>
-            Username or Email
+          <label className="form-label" htmlFor="login-email">
+            Email address
           </label>
           <input
-            id={`${portalLabel.toLowerCase()}-username`}
+            id="login-email"
             type="text"
-            className={`form-input ${errors.username ? "invalid" : ""}`}
-            placeholder="Enter your username"
-            value={username}
+            inputMode="email"
+            className={`form-input auth-input ${errors.email ? "invalid" : ""}`}
+            placeholder="name@company.com"
+            value={email}
             autoComplete="username"
-            autoFocus
+            autoFocus={!email}
             disabled={submitting}
             onChange={(e) => {
-              setUsername(e.target.value);
-              if (errors.username) {
-                setErrors((prev) => ({ ...prev, username: undefined }));
+              setEmail(e.target.value);
+              if (errors.email) {
+                setErrors((prev) => ({ ...prev, email: undefined }));
               }
             }}
           />
-          {errors.username && <span className="form-error">{errors.username}</span>}
+          {errors.email && <span className="form-error">{errors.email}</span>}
         </div>
 
         <PasswordField
-          id={`${portalLabel.toLowerCase()}-password`}
+          id="login-password"
           label="Password"
+          placeholder="Enter your password"
           value={password}
           error={errors.password}
           disabled={submitting}
@@ -144,13 +233,37 @@ export default function LoginPage({
           }}
         />
 
+        <div className="auth-options-row">
+          <label className="auth-checkbox-label">
+            <input
+              type="checkbox"
+              className="auth-checkbox"
+              checked={rememberMe}
+              disabled={submitting}
+              onChange={(e) => setRememberMe(e.target.checked)}
+            />
+            <span>Remember me</span>
+          </label>
+
+          <button
+            type="button"
+            className="text-link auth-forgot-link"
+            disabled={submitting}
+            onClick={() => setShowForgotInfo((prev) => !prev)}
+          >
+            Forgot password?
+          </button>
+        </div>
+
         <button
           type="submit"
-          className={`btn btn-full ${isConsumer ? "btn-consumer" : "btn-primary"}`}
+          className={`btn auth-submit-btn btn-full ${
+            isConsumer ? "btn-navy" : "btn-primary"
+          }`}
           disabled={submitting}
         >
           {submitting && <span className="spinner spinner-sm spinner-light" />}
-          {submitting ? "Signing in..." : `Sign In as ${portalLabel}`}
+          {submitting ? "Signing in..." : `Login as ${roleLabel}`}
         </button>
       </form>
 
@@ -160,12 +273,12 @@ export default function LoginPage({
 
       <button
         type="button"
-        className="btn btn-google btn-full"
+        className="btn btn-google auth-google-btn btn-full"
         onClick={handleGoogleSignIn}
         disabled={submitting}
       >
         <IconGoogle />
-        Continue with Google
+        <span>Continue with Google</span>
       </button>
 
       {!googleOAuthEnabled && (
@@ -177,23 +290,13 @@ export default function LoginPage({
 
       <div className="auth-links">
         <p>
-          New to OrderFlow?{" "}
+          Don&apos;t have an account?{" "}
           <button
             type="button"
             className="text-link"
             onClick={() => onNavigate(signupPath)}
           >
-            Create a {portalLabel} account
-          </button>
-        </p>
-        <p className="auth-switch-portal">
-          Need the {otherPortalLabel} portal instead?{" "}
-          <button
-            type="button"
-            className="text-link"
-            onClick={() => onNavigate(otherLoginPath)}
-          >
-            Go to {otherPortalLabel} Sign In
+            Sign up
           </button>
         </p>
       </div>
