@@ -45,12 +45,15 @@ public class SecurityConfig {
 
     private final ObjectMapper objectMapper;
     private final String frontendUrl;
+    private final boolean h2ConsoleEnabled;
 
     public SecurityConfig(
             ObjectMapper objectMapper,
-            @Value("${app.frontend-url:http://localhost:5173}") String frontendUrl) {
+            @Value("${app.frontend-url:http://localhost:5173}") String frontendUrl,
+            @Value("${spring.h2.console.enabled:false}") boolean h2ConsoleEnabled) {
         this.objectMapper = objectMapper;
         this.frontendUrl = frontendUrl;
+        this.h2ConsoleEnabled = h2ConsoleEnabled;
     }
 
     @Bean
@@ -94,10 +97,19 @@ public class SecurityConfig {
 
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
-                .csrf(csrf -> csrf
-                        .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
-                        .csrfTokenRequestHandler(csrfHandler)
-                )
+                .csrf(csrf -> {
+                    csrf.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
+                            .csrfTokenRequestHandler(csrfHandler);
+                    // H2 Console uses classic form POSTs without the SPA CSRF header (local dev only)
+                    if (h2ConsoleEnabled) {
+                        csrf.ignoringRequestMatchers("/h2-console/**");
+                    }
+                })
+                .headers(headers -> {
+                    if (h2ConsoleEnabled) {
+                        headers.frameOptions(frame -> frame.sameOrigin());
+                    }
+                })
                 .securityContext(ctx -> ctx
                         .securityContextRepository(securityContextRepository())
                 )
@@ -106,29 +118,33 @@ public class SecurityConfig {
                         .sessionFixation(fixation -> fixation.changeSessionId())
                         .maximumSessions(2)
                 )
-                .authorizeHttpRequests(auth -> auth
-                        // Allow async/error re-dispatches (needed for clean SSE stream completion)
-                        .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers(
-                                "/api/auth/csrf",
-                                "/api/auth/config",
-                                "/api/auth/register",
-                                "/api/auth/login",
-                                "/api/auth/logout",
-                                "/api/auth/me",
-                                "/oauth2/**",
-                                "/login/oauth2/**",
-                                "/error"
-                        ).permitAll()
-                        // Only newly authenticated Google users (with role = null) may call this
-                        .requestMatchers(HttpMethod.POST, "/api/auth/google/select-role").authenticated()
-                        // Producer-only routes
-                        .requestMatchers("/orders", "/orders/**", "/api/producer/**").hasRole("PRODUCER")
-                        // Consumer-only routes (SSE stream + history + status)
-                        .requestMatchers("/api/consumer/**").hasRole("CONSUMER")
-                        .anyRequest().authenticated()
-                )
+                .authorizeHttpRequests(auth -> {
+                    // Allow async/error re-dispatches (needed for clean SSE stream completion)
+                    auth.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
+                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                            .requestMatchers(
+                                    "/api/auth/csrf",
+                                    "/api/auth/config",
+                                    "/api/auth/register",
+                                    "/api/auth/login",
+                                    "/api/auth/logout",
+                                    "/api/auth/me",
+                                    "/oauth2/**",
+                                    "/login/oauth2/**",
+                                    "/error"
+                            ).permitAll();
+                    // Allow H2 Database Console without authentication in local development only
+                    if (h2ConsoleEnabled) {
+                        auth.requestMatchers("/h2-console/**").permitAll();
+                    }
+                    // Only newly authenticated Google users (with role = null) may call this
+                    auth.requestMatchers(HttpMethod.POST, "/api/auth/google/select-role").authenticated()
+                            // Producer-only routes
+                            .requestMatchers("/orders", "/orders/**", "/api/producer/**").hasRole("PRODUCER")
+                            // Consumer-only routes (SSE stream + history + status)
+                            .requestMatchers("/api/consumer/**").hasRole("CONSUMER")
+                            .anyRequest().authenticated();
+                })
                 .oauth2Login(oauth2 -> oauth2
                         .successHandler(oauth2SuccessHandler)
                         .failureHandler(oauth2FailureHandler)

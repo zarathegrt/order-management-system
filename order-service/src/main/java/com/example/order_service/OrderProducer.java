@@ -46,7 +46,7 @@ public class OrderProducer {
     }
 
     /**
-     * Backwards-compatible overload without explicit producer metadata.
+     * Backwards-compatible overload using producer metadata attached to the Order entity.
      */
     public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order) {
         return sendOrderEvent(order, null);
@@ -54,35 +54,83 @@ public class OrderProducer {
 
     /**
      * Publishes a structured JSON order-created event to the Kafka "orders" topic
-     * containing order fields, producer identity (no secrets/emails), and timestamp.
+     * containing persisted order ID, order fields, producer identity (no secrets/emails),
+     * and timestamp.
      */
     public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order, CustomUserDetails producer) {
-        String summary = String.format(
-                "New Order: ID=%d, Product=%s, Quantity=%d",
+        Long producerId = producer != null
+                ? producer.getId()
+                : (order.getProducer() != null ? order.getProducer().getId() : null);
+        String producerUsername = producer != null
+                ? producer.getUsername()
+                : (order.getProducer() != null ? order.getProducer().getUsername() : "system");
+        String producerName = producer != null
+                ? producer.getName()
+                : (order.getProducer() != null ? order.getProducer().getName() : "System Producer");
+
+        return sendOrderEvent(
                 order.getId(),
                 order.getProduct(),
-                order.getQuantity()
+                order.getQuantity(),
+                producerId,
+                producerUsername,
+                producerName,
+                order.getCreatedAt()
+        );
+    }
+
+    /**
+     * Publishes a structured JSON order-created event without requiring an open Hibernate session.
+     */
+    public CompletableFuture<SendResult<String, String>> sendOrderEvent(
+            Long orderId,
+            String product,
+            int quantity,
+            Long producerId,
+            String producerUsername,
+            String producerName,
+            Instant createdAt) {
+
+        String summary = String.format(
+                "New Order: ID=%d, Product=%s, Quantity=%d",
+                orderId,
+                product,
+                quantity
         );
 
         Map<String, Object> envelope = new LinkedHashMap<>();
-        envelope.put("orderId", order.getId());
-        envelope.put("product", order.getProduct());
-        envelope.put("quantity", order.getQuantity());
-        envelope.put("producerId", producer != null ? producer.getId() : null);
-        envelope.put("producerUsername", producer != null ? producer.getUsername() : "system");
-        envelope.put("producerName", producer != null ? producer.getName() : "System Producer");
-        envelope.put("createdAt", Instant.now().toString());
+        envelope.put("orderId", orderId);
+        envelope.put("product", product);
+        envelope.put("quantity", quantity);
+        envelope.put("producerId", producerId);
+        envelope.put("producerUsername", producerUsername != null ? producerUsername : "system");
+        envelope.put("producerName", producerName != null ? producerName : "System Producer");
+        envelope.put("createdAt", (createdAt != null ? createdAt : Instant.now()).toString());
         envelope.put("message", summary);
 
         String payload;
         try {
             payload = objectMapper.writeValueAsString(envelope);
         } catch (Exception ex) {
-            payload = summary;
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("Failed to serialize order event payload: " + ex.getMessage(), ex)
+            );
         }
 
-        String key = String.valueOf(order.getId());
-        CompletableFuture<SendResult<String, String>> future = kafkaTemplate.send(TOPIC, key, payload);
+        String key = String.valueOf(orderId);
+        CompletableFuture<SendResult<String, String>> future;
+        try {
+            future = kafkaTemplate.send(TOPIC, key, payload);
+        } catch (Exception ex) {
+            lastError = ex.getMessage();
+            System.err.printf(
+                    "[Kafka] Immediate failure sending message to topic '%s': %s | Error: %s%n",
+                    TOPIC,
+                    summary,
+                    ex.getMessage()
+            );
+            return CompletableFuture.failedFuture(ex);
+        }
 
         future.whenComplete((result, ex) -> {
             if (ex == null) {

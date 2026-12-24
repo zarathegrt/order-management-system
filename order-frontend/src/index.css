@@ -326,6 +326,12 @@ input {
   color: var(--danger);
 }
 
+.alert-warning {
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
 .alert-close {
   border: none;
   background: transparent;

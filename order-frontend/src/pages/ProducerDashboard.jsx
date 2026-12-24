@@ -35,11 +35,13 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
   });
 
   const [errorMessage, setErrorMessage] = useState("");
+  const [warningMessage, setWarningMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
   const [modalOpen, setModalOpen] = useState(false);
   const [productInput, setProductInput] = useState("");
   const [quantityInput, setQuantityInput] = useState("1");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [formErrors, setFormErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -144,9 +146,30 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
     await Promise.all([fetchOrders({ isRefresh: true }), fetchKafkaStatus()]);
   };
 
+  const generateRequestKey = () => {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  const formatDateTime = (iso) => {
+    if (!iso) return "--";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(undefined, {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  };
+
   const openCreateModal = () => {
     setProductInput("");
     setQuantityInput("1");
+    setIdempotencyKey(generateRequestKey());
     setFormErrors({});
     setModalOpen(true);
   };
@@ -179,21 +202,42 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
 
     setSubmitting(true);
     setErrorMessage("");
+    setWarningMessage("");
 
     try {
       const payload = await apiRequest("/orders", {
         method: "POST",
+        headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
         body: JSON.stringify({
           product: productInput.trim(),
           quantity: Number(quantityInput),
+          idempotencyKey: idempotencyKey || undefined,
         }),
       });
 
-      setOrders((prev) => [...prev, payload]);
+      setOrders((prev) => {
+        const exists = prev.some((item) => item.id === payload.id);
+        if (exists) {
+          return prev.map((item) => (item.id === payload.id ? payload : item));
+        }
+        return [payload, ...prev];
+      });
       setModalOpen(false);
-      setSuccessMessage(
-        `Order #${payload.id} (${payload.product} x ${payload.quantity}) created and event sent to Kafka.`
-      );
+
+      if (payload.kafkaDelivered) {
+        const meta =
+          payload.kafkaPartition != null && payload.kafkaOffset != null
+            ? ` (topic '${payload.kafkaTopic || "orders"}', p${payload.kafkaPartition} @${payload.kafkaOffset})`
+            : "";
+        setSuccessMessage(
+          `Order #${payload.id} (${payload.product} x ${payload.quantity}) saved and confirmed delivered to Kafka${meta}.`
+        );
+      } else {
+        const reason = payload.kafkaError ? ` Reason: ${payload.kafkaError}` : "";
+        setWarningMessage(
+          `Order #${payload.id} (${payload.product} x ${payload.quantity}) was saved to the database with status ${payload.status}, but Kafka delivery was NOT confirmed.${reason}`
+        );
+      }
 
       setTimeout(() => {
         fetchKafkaStatus();
@@ -329,34 +373,59 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
                   <th>Order ID</th>
                   <th>Product</th>
                   <th>Quantity</th>
+                  <th>Kafka Status</th>
+                  <th>Created</th>
                   <th className="th-actions">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((order) => (
-                  <tr key={order.id}>
-                    <td>
-                      <span className="order-id-badge">#{order.id}</span>
-                    </td>
-                    <td>
-                      <span className="product-name">{order.product}</span>
-                    </td>
-                    <td>
-                      <span className="qty-badge">{order.quantity}</span>
-                    </td>
-                    <td className="td-actions">
-                      <button
-                        type="button"
-                        className="btn btn-danger-ghost"
-                        disabled={deletingId === order.id}
-                        onClick={() => handleDeleteOrder(order.id)}
-                      >
-                        <IconTrash />
-                        {deletingId === order.id ? "Deleting..." : "Delete"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {rows.map((order) => {
+                  const statusLabel = order.status || "PENDING";
+                  const badgeClass =
+                    statusLabel === "PUBLISHED"
+                      ? "status-processed"
+                      : statusLabel === "FAILED"
+                      ? "status-failed"
+                      : "status-pending";
+                  return (
+                    <tr key={order.id}>
+                      <td>
+                        <span className="order-id-badge">#{order.id}</span>
+                      </td>
+                      <td>
+                        <span className="product-name">{order.product}</span>
+                      </td>
+                      <td>
+                        <span className="qty-badge">{order.quantity}</span>
+                      </td>
+                      <td>
+                        <span
+                          className={`event-status-badge ${badgeClass}`}
+                          title={
+                            order.kafkaError ||
+                            (order.kafkaOffset != null
+                              ? `${order.kafkaTopic || "orders"} p${order.kafkaPartition} @${order.kafkaOffset}`
+                              : "")
+                          }
+                        >
+                          {statusLabel}
+                        </span>
+                      </td>
+                      <td className="mono-cell">{formatDateTime(order.createdAt)}</td>
+                      <td className="td-actions">
+                        <button
+                          type="button"
+                          className="btn btn-danger-ghost"
+                          disabled={deletingId === order.id}
+                          onClick={() => handleDeleteOrder(order.id)}
+                        >
+                          <IconTrash />
+                          {deletingId === order.id ? "Deleting..." : "Delete"}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -493,6 +562,20 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
           </div>
         )}
 
+        {warningMessage && (
+          <div className="alert alert-warning" role="alert">
+            <div className="alert-content">{warningMessage}</div>
+            <button
+              type="button"
+              className="alert-close"
+              onClick={() => setWarningMessage("")}
+              aria-label="Dismiss warning message"
+            >
+              x
+            </button>
+          </div>
+        )}
+
         {errorMessage && (
           <div className="alert alert-error" role="alert">
             <div className="alert-content">{errorMessage}</div>
@@ -518,7 +601,7 @@ export default function ProducerDashboard({ user, onLogout, onUnauthorized }) {
                   </span>
                 </div>
                 <div className="stat-value">{loading ? "--" : totalOrders}</div>
-                <div className="stat-meta">Active records stored in Spring Boot</div>
+                <div className="stat-meta">Persisted orders belonging to @{user.username}</div>
               </div>
 
               <div className="stat-card">

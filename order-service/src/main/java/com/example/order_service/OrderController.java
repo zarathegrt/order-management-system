@@ -1,99 +1,87 @@
 package com.example.order_service;
 
+import com.example.order_service.dto.CreateOrderRequest;
+import com.example.order_service.dto.OrderResponse;
 import com.example.order_service.security.CustomUserDetails;
+import com.example.order_service.service.OrderService;
+import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * REST controller exposing CRUD endpoints for orders and publishing events to Kafka.
+ * REST controller exposing database-backed order CRUD endpoints for authenticated Producers
+ * and publishing confirmed order events to Apache Kafka.
  */
 @RestController
+@PreAuthorize("hasRole('PRODUCER')")
 public class OrderController {
 
-    private final List<Order> orders = new ArrayList<>();
-    private final AtomicInteger nextId = new AtomicInteger(4);
+    private final OrderService orderService;
     private final OrderProducer orderProducer;
 
-    public OrderController(OrderProducer orderProducer) {
+    public OrderController(OrderService orderService, OrderProducer orderProducer) {
+        this.orderService = orderService;
         this.orderProducer = orderProducer;
-
-        // Initialize with three sample orders
-        orders.add(new Order(1, "Laptop", 2));
-        orders.add(new Order(2, "Keyboard", 1));
-        orders.add(new Order(3, "Mouse", 3));
     }
 
     /**
-     * GET /orders - Retrieve all orders.
+     * GET /orders - Retrieve orders belonging to the currently logged-in producer.
      */
     @GetMapping("/orders")
-    public List<Order> getOrders() {
-        synchronized (orders) {
-            return new ArrayList<>(orders);
-        }
+    public List<OrderResponse> getOrders(Authentication authentication) {
+        CustomUserDetails producer = requireProducer(authentication);
+        return orderService.getOrdersForProducer(producer.getId());
     }
 
     /**
-     * POST /orders - Create a new order and publish an event to Kafka.
+     * POST /orders - Permanently store a new order and wait for Kafka broker confirmation.
+     * Returns 201 Created when Kafka delivery is confirmed, 202 Accepted if stored in DB
+     * while Kafka delivery failed/timed out, or 200 OK when replaying an idempotent request.
      */
     @PostMapping("/orders")
-    public ResponseEntity<?> createOrder(@RequestBody Order request, Authentication authentication) {
-        if (request == null || request.getProduct() == null || request.getProduct().trim().isEmpty()) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Product name is required."));
-        }
-        if (request.getQuantity() <= 0) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Quantity must be at least 1."));
-        }
+    public ResponseEntity<OrderResponse> createOrder(
+            @Valid @RequestBody CreateOrderRequest request,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKeyHeader,
+            Authentication authentication) {
 
-        Order newOrder = new Order(
-                nextId.getAndIncrement(),
-                request.getProduct().trim(),
-                request.getQuantity()
-        );
+        CustomUserDetails producer = requireProducer(authentication);
+        OrderService.OrderCreationResult result =
+                orderService.createOrder(request, producer.getId(), idempotencyKeyHeader);
 
-        synchronized (orders) {
-            orders.add(newOrder);
+        if (result.duplicate()) {
+            return ResponseEntity.ok(result.order());
         }
 
-        CustomUserDetails producer = (authentication != null
-                && authentication.getPrincipal() instanceof CustomUserDetails details)
-                ? details
-                : null;
-
-        // Publish structured order-created event to Kafka topic "orders"
-        orderProducer.sendOrderEvent(newOrder, producer);
-
-        return ResponseEntity.status(HttpStatus.CREATED).body(newOrder);
+        HttpStatus status = result.order().kafkaDelivered()
+                ? HttpStatus.CREATED
+                : HttpStatus.ACCEPTED;
+        return ResponseEntity.status(status).body(result.order());
     }
 
     /**
-     * DELETE /orders/{id} - Delete an order by its ID.
+     * DELETE /orders/{id} - Permanently delete an order owned by the logged-in producer.
      */
     @DeleteMapping("/orders/{id}")
-    public ResponseEntity<Map<String, Object>> deleteOrder(@PathVariable int id) {
-        boolean removed;
-        synchronized (orders) {
-            removed = orders.removeIf(order -> order.getId() == id);
-        }
+    public ResponseEntity<Map<String, Object>> deleteOrder(
+            @PathVariable Long id,
+            Authentication authentication) {
 
-        if (!removed) {
-            Map<String, Object> notFound = new LinkedHashMap<>();
-            notFound.put("error", "Order not found with ID " + id + ".");
-            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(notFound);
-        }
+        CustomUserDetails producer = requireProducer(authentication);
+        orderService.deleteOrderForProducer(id, producer.getId());
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("message", "Order " + id + " deleted successfully.");
@@ -107,5 +95,12 @@ public class OrderController {
     @GetMapping("/orders/kafka-status")
     public Map<String, Object> getKafkaStatus() {
         return orderProducer.checkKafkaStatus();
+    }
+
+    private CustomUserDetails requireProducer(Authentication authentication) {
+        if (authentication == null || !(authentication.getPrincipal() instanceof CustomUserDetails details)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required.");
+        }
+        return details;
     }
 }
