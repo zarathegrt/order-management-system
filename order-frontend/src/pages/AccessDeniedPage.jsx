@@ -7,9 +7,17 @@ export default function AccessDeniedPage({
   onLogout,
 }) {
   const homePath =
-    userRole === "CONSUMER" ? "/consumer/dashboard" : "/producer/dashboard";
+    userRole === "ADMIN"
+      ? "/admin/inventory"
+      : userRole === "CONSUMER"
+      ? "/consumer/dashboard"
+      : "/producer/dashboard";
   const homeLabel =
-    userRole === "CONSUMER" ? "Consumer Dashboard" : "Producer Dashboard";
+    userRole === "ADMIN"
+      ? "Admin Inventory"
+      : userRole === "CONSUMER"
+      ? "Consumer Dashboard"
+      : "Producer Dashboard";
 
   return (
     <div className="auth-shell">

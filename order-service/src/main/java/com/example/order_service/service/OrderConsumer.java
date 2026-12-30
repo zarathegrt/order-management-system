@@ -1,16 +1,22 @@
 package com.example.order_service.service;
 
+import com.example.order_service.Order;
 import com.example.order_service.OrderProducer;
+import com.example.order_service.config.KafkaConfig;
 import com.example.order_service.dto.OrderEventDto;
 import com.example.order_service.entity.EventProcessingStatus;
 import com.example.order_service.entity.OrderEvent;
+import com.example.order_service.entity.OrderStatus;
 import com.example.order_service.repository.OrderEventRepository;
+import com.example.order_service.repository.OrderOutboxRepository;
+import com.example.order_service.repository.OrderRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -29,9 +35,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Listens to the Apache Kafka "orders" topic, persists every event with full processing
- * status/timing metrics to the database, broadcasts live updates via SSE, and serves
- * dynamic query/analytics data to authenticated Consumer dashboards.
+ * Listens to the Apache Kafka "orders" topic (and "orders.DLT" Dead Letter Topic),
+ * persists every event idempotently, updates Order lifecycle status (PROCESSING -> COMPLETED / FAILED),
+ * broadcasts live SSE updates, and serves dynamic analytics to Consumer dashboards.
  */
 @Service
 public class OrderConsumer {
@@ -46,6 +52,9 @@ public class OrderConsumer {
 
     private final OrderEventBroadcaster broadcaster;
     private final OrderEventRepository orderEventRepository;
+    private final OrderRepository orderRepository;
+    private final OrderOutboxRepository outboxRepository;
+    private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
     private final String bootstrapServers;
     private final String groupId;
@@ -53,11 +62,17 @@ public class OrderConsumer {
     public OrderConsumer(
             OrderEventBroadcaster broadcaster,
             OrderEventRepository orderEventRepository,
+            OrderRepository orderRepository,
+            OrderOutboxRepository outboxRepository,
+            TransactionTemplate transactionTemplate,
             ObjectMapper objectMapper,
             @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers,
             @Value("${spring.kafka.consumer.group-id:order-consumer-group}") String groupId) {
         this.broadcaster = broadcaster;
         this.orderEventRepository = orderEventRepository;
+        this.orderRepository = orderRepository;
+        this.outboxRepository = outboxRepository;
+        this.transactionTemplate = transactionTemplate;
         this.objectMapper = objectMapper;
         this.bootstrapServers = bootstrapServers;
         this.groupId = groupId;
@@ -65,15 +80,17 @@ public class OrderConsumer {
 
     @KafkaListener(
             topics = OrderProducer.TOPIC,
-            groupId = "${spring.kafka.consumer.group-id:order-consumer-group}"
+            groupId = "${spring.kafka.consumer.group-id:order-consumer-group}",
+            containerFactory = "kafkaListenerContainerFactory"
     )
-    public void consumeOrderEvent(ConsumerRecord<String, String> record) {
+    public void consumeOrderEvent(ConsumerRecord<String, String> record) throws Exception {
+        // Idempotency guard: skip messages already processed (allow FAILED retries -> DLT)
         Optional<OrderEvent> existing = orderEventRepository.findByTopicAndPartitionNumAndKafkaOffset(
                 record.topic(),
                 record.partition(),
                 record.offset()
         );
-        if (existing.isPresent()) {
+        if (existing.isPresent() && existing.get().getStatus() == EventProcessingStatus.PROCESSED) {
             return;
         }
 
@@ -81,49 +98,143 @@ public class OrderConsumer {
         Instant receivedAt = Instant.now();
         String rawValue = record.value() == null ? "" : record.value().trim();
 
-        OrderEvent event = new OrderEvent();
-        event.setTopic(record.topic());
-        event.setPartitionNum(record.partition());
-        event.setKafkaOffset(record.offset());
-        event.setMessage(rawValue.isEmpty() ? "(empty payload)" : truncate(rawValue, 950));
-        event.setPayloadJson(rawValue);
-        event.setStatus(EventProcessingStatus.PENDING);
-        event.setReceivedAt(receivedAt);
-
-        // Persist immediately as PENDING and push to live subscribers
-        event = orderEventRepository.save(event);
-        broadcaster.broadcast(OrderEventDto.from(event));
-
-        try {
-            parseAndPopulateOrder(event, rawValue);
-            long elapsedMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
-            event.setStatus(EventProcessingStatus.PROCESSED);
-            event.setErrorMessage(null);
-            event.setProcessedAt(Instant.now());
-            event.setProcessingTimeMs(elapsedMs);
-        } catch (Exception ex) {
-            long elapsedMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
-            event.setStatus(EventProcessingStatus.FAILED);
-            event.setErrorMessage(truncate(ex.getMessage() != null ? ex.getMessage() : "Failed to parse order payload.", 950));
-            event.setProcessedAt(Instant.now());
-            event.setProcessingTimeMs(elapsedMs);
+        OrderEvent savedPending = existing.orElseGet(() -> {
+            OrderEvent initialEvent = new OrderEvent();
+            initialEvent.setTopic(record.topic());
+            initialEvent.setPartitionNum(record.partition());
+            initialEvent.setKafkaOffset(record.offset());
+            initialEvent.setMessage(rawValue.isEmpty() ? "(empty payload)" : truncate(rawValue, 950));
+            initialEvent.setPayloadJson(rawValue);
+            initialEvent.setStatus(EventProcessingStatus.PENDING);
+            initialEvent.setReceivedAt(receivedAt);
+            return orderEventRepository.save(initialEvent);
+        });
+        if (existing.isEmpty()) {
+            broadcaster.broadcast(OrderEventDto.from(savedPending));
         }
 
-        event = orderEventRepository.save(event);
-        OrderEventDto dto = OrderEventDto.from(event);
+        try {
+            parseAndPopulateOrder(savedPending, rawValue);
+        } catch (Exception ex) {
+            // Mark event as FAILED in DB and rethrow so DefaultErrorHandler retries with backoff & routes to DLT
+            long elapsedMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
+            savedPending.setStatus(EventProcessingStatus.FAILED);
+            savedPending.setErrorMessage(truncate(ex.getMessage() != null ? ex.getMessage() : "Failed to parse order payload.", 950));
+            savedPending.setProcessedAt(Instant.now());
+            savedPending.setProcessingTimeMs(elapsedMs);
+            orderEventRepository.save(savedPending);
+            throw ex;
+        }
 
+        // Transition Order -> PROCESSING before finalizing
+        if (savedPending.getOrderId() != null) {
+            updateOrderStatus(savedPending.getOrderId(), OrderStatus.PROCESSING, record, null);
+        }
+
+        long elapsedMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
+        savedPending.setStatus(EventProcessingStatus.PROCESSED);
+        savedPending.setErrorMessage(null);
+        savedPending.setProcessedAt(Instant.now());
+        savedPending.setProcessingTimeMs(elapsedMs);
+
+        OrderEvent completedEvent = orderEventRepository.save(savedPending);
+
+        if (completedEvent.getOrderId() != null) {
+            updateOrderStatus(completedEvent.getOrderId(), OrderStatus.COMPLETED, record, null);
+        }
+
+        OrderEventDto dto = OrderEventDto.from(completedEvent);
         System.out.printf(
                 "[Kafka Consumer] %s topic='%s' (partition=%d, offset=%d, id=%d, %dms): %s%n",
-                event.getStatus(),
-                event.getTopic(),
-                event.getPartitionNum(),
-                event.getKafkaOffset(),
-                event.getId(),
-                event.getProcessingTimeMs(),
-                event.getMessage()
+                completedEvent.getStatus(),
+                completedEvent.getTopic(),
+                completedEvent.getPartitionNum(),
+                completedEvent.getKafkaOffset(),
+                completedEvent.getId(),
+                completedEvent.getProcessingTimeMs(),
+                completedEvent.getMessage()
         );
 
         broadcaster.broadcast(dto);
+    }
+
+    /**
+     * Dead Letter Topic listener: records permanently failed messages after all consumer retries.
+     */
+    @KafkaListener(
+            topics = KafkaConfig.DLT_TOPIC,
+            groupId = "${spring.kafka.consumer.group-id:order-consumer-group}-dlt",
+            containerFactory = "dltListenerContainerFactory"
+    )
+    public void consumeDeadLetterEvent(ConsumerRecord<String, String> record) {
+        String rawValue = record.value() == null ? "" : record.value().trim();
+        Long orderId = extractOrderIdQuietly(rawValue);
+        String reason = "Routed to Dead Letter Topic (" + KafkaConfig.DLT_TOPIC + ") after consumer retries.";
+
+        if (orderId != null) {
+            updateOrderStatus(orderId, OrderStatus.FAILED, record, reason);
+        }
+
+        OrderEvent dltEvent = new OrderEvent();
+        dltEvent.setOrderId(orderId);
+        dltEvent.setTopic(record.topic());
+        dltEvent.setPartitionNum(record.partition());
+        dltEvent.setKafkaOffset(record.offset());
+        dltEvent.setMessage(rawValue.isEmpty() ? "(empty DLT payload)" : truncate(rawValue, 950));
+        dltEvent.setPayloadJson(rawValue);
+        dltEvent.setStatus(EventProcessingStatus.FAILED);
+        dltEvent.setErrorMessage(reason);
+        dltEvent.setReceivedAt(Instant.now());
+        dltEvent.setProcessedAt(Instant.now());
+        dltEvent.setProcessingTimeMs(1L);
+
+        Optional<OrderEvent> existingDlt = orderEventRepository.findByTopicAndPartitionNumAndKafkaOffset(
+                record.topic(), record.partition(), record.offset()
+        );
+        if (existingDlt.isEmpty()) {
+            OrderEvent saved = orderEventRepository.save(dltEvent);
+            broadcaster.broadcast(OrderEventDto.from(saved));
+        }
+    }
+
+    private void updateOrderStatus(
+            Long orderId,
+            OrderStatus nextStatus,
+            ConsumerRecord<String, String> record,
+            String errorMsg) {
+        transactionTemplate.executeWithoutResult(status -> {
+            orderRepository.findById(orderId).ifPresent(order -> {
+                // Never regress a COMPLETED order back to PROCESSING on duplicate/replayed message
+                if (order.getStatus() == OrderStatus.COMPLETED && nextStatus == OrderStatus.PROCESSING) {
+                    return;
+                }
+                order.setStatus(nextStatus);
+                if (record != null && OrderProducer.TOPIC.equals(record.topic())) {
+                    order.setKafkaTopic(record.topic());
+                    order.setKafkaPartition(record.partition());
+                    order.setKafkaOffset(record.offset());
+                }
+                if (errorMsg != null) {
+                    order.setKafkaError(truncate(errorMsg, 950));
+                } else if (nextStatus == OrderStatus.COMPLETED) {
+                    order.setKafkaError(null);
+                }
+                orderRepository.save(order);
+            });
+        });
+    }
+
+    private Long extractOrderIdQuietly(String rawValue) {
+        try {
+            if (rawValue.startsWith("{")) {
+                JsonNode root = objectMapper.readTree(rawValue);
+                if (root.hasNonNull("orderId")) {
+                    return root.get("orderId").asLong();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private void parseAndPopulateOrder(OrderEvent event, String rawValue) throws Exception {
@@ -133,7 +244,7 @@ public class OrderConsumer {
 
         if (rawValue.startsWith("{")) {
             JsonNode root = objectMapper.readTree(rawValue);
-            Integer orderId = root.hasNonNull("orderId") ? root.get("orderId").asInt() : null;
+            Long orderId = root.hasNonNull("orderId") ? root.get("orderId").asLong() : null;
             String product = root.hasNonNull("product") ? root.get("product").asText().trim() : null;
             Integer quantity = root.hasNonNull("quantity") ? root.get("quantity").asInt() : null;
 
@@ -163,14 +274,13 @@ public class OrderConsumer {
             event.setProducerUsername(truncate(producerUsername, 80));
             event.setProducerName(truncate(producerName, 120));
             event.setMessage(truncate(summary, 950));
-            // Store pretty-formatted JSON for consistent viewing
             event.setPayloadJson(objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(root));
             return;
         }
 
         Matcher matcher = LEGACY_ORDER_PATTERN.matcher(rawValue);
         if (matcher.matches()) {
-            int orderId = Integer.parseInt(matcher.group(1));
+            long orderId = Long.parseLong(matcher.group(1));
             String product = matcher.group(2).trim();
             int quantity = Integer.parseInt(matcher.group(3));
             if (product.isEmpty() || quantity <= 0) {
@@ -271,11 +381,13 @@ public class OrderConsumer {
         Map<String, Object> status = new LinkedHashMap<>();
         status.put("broker", bootstrapServers);
         status.put("topic", OrderProducer.TOPIC);
+        status.put("dltTopic", KafkaConfig.DLT_TOPIC);
         status.put("groupId", groupId);
         status.put("totalReceived", total);
         status.put("processedCount", processed);
         status.put("pendingCount", pending);
         status.put("failedCount", failed);
+        status.put("outboxPending", outboxRepository.countByStatus(com.example.order_service.entity.OutboxStatus.PENDING));
         status.put("avgProcessingTimeMs", avgMs);
         status.put("activeSubscribers", broadcaster.getActiveSubscriberCount());
         status.put("lastMessage", latest.map(OrderEvent::getMessage).orElse(null));
@@ -347,6 +459,15 @@ public class OrderConsumer {
         summary.put("totalQuantity", totalQuantity);
         summary.put("successRate", successRate);
 
+        // Live persisted order lifecycle counts (from orders table)
+        Map<String, Long> orderStatusBreakdown = new LinkedHashMap<>();
+        orderStatusBreakdown.put("PENDING", orderRepository.countByStatus(OrderStatus.PENDING));
+        orderStatusBreakdown.put("PUBLISHED", orderRepository.countByStatus(OrderStatus.PUBLISHED));
+        orderStatusBreakdown.put("PROCESSING", orderRepository.countByStatus(OrderStatus.PROCESSING));
+        orderStatusBreakdown.put("COMPLETED", orderRepository.countByStatus(OrderStatus.COMPLETED));
+        orderStatusBreakdown.put("FAILED", orderRepository.countByStatus(OrderStatus.FAILED));
+        orderStatusBreakdown.put("TOTAL", orderRepository.count());
+
         Map<String, Object> processingMetrics = new LinkedHashMap<>();
         processingMetrics.put("avgMs", avgMs);
         processingMetrics.put("minMs", timeSamples == 0 ? 0 : minMs);
@@ -385,12 +506,13 @@ public class OrderConsumer {
         List<Map<String, Object>> eventsOverTime = buildTimeSeries(all);
 
         List<OrderEventDto> recentActivity = all.stream()
-                .limit(8)
+                .limit(10)
                 .map(OrderEventDto::from)
                 .toList();
 
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("summary", summary);
+        response.put("orderStatusBreakdown", orderStatusBreakdown);
         response.put("processingMetrics", processingMetrics);
         response.put("statusBreakdown", statusBreakdown);
         response.put("eventsOverTime", eventsOverTime);
@@ -426,7 +548,7 @@ public class OrderConsumer {
         Map<Instant, long[]> buckets = new TreeMap<>();
         for (OrderEvent e : events) {
             Instant key = e.getReceivedAt().truncatedTo(unit);
-            long[] counts = buckets.computeIfAbsent(key, k -> new long[3]); // [total, processed, failed]
+            long[] counts = buckets.computeIfAbsent(key, k -> new long[3]);
             counts[0]++;
             if (e.getStatus() == EventProcessingStatus.PROCESSED) {
                 counts[1]++;

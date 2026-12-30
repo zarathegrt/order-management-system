@@ -8,7 +8,7 @@ import com.example.order_service.entity.OrderEvent;
  */
 public record OrderEventDto(
         long eventId,
-        Integer orderId,
+        Long orderId,
         String product,
         Integer quantity,
         Long producerId,

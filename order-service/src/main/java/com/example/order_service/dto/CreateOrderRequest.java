@@ -2,16 +2,17 @@ package com.example.order_service.dto;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
  * Validated payload accepted by POST /orders.
+ * Producers select a product from the catalogue (by productId, or by exact catalogue name).
  */
 public class CreateOrderRequest {
 
-    @NotBlank(message = "Product name is required.")
+    private Long productId;
+
     @Size(max = 200, message = "Product name must be at most 200 characters.")
     private String product;
 
@@ -26,9 +27,18 @@ public class CreateOrderRequest {
     public CreateOrderRequest() {
     }
 
-    public CreateOrderRequest(String product, Integer quantity) {
+    public CreateOrderRequest(Long productId, String product, Integer quantity) {
+        this.productId = productId;
         this.product = product;
         this.quantity = quantity;
+    }
+
+    public Long getProductId() {
+        return productId;
+    }
+
+    public void setProductId(Long productId) {
+        this.productId = productId;
     }
 
     public String getProduct() {

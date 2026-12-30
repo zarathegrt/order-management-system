@@ -10,9 +10,11 @@ import SignupPage from "./pages/SignupPage.jsx";
 import GoogleRoleSelectPage from "./pages/GoogleRoleSelectPage.jsx";
 import ProducerDashboard from "./pages/ProducerDashboard.jsx";
 import ConsumerDashboard from "./pages/ConsumerDashboard.jsx";
+import AdminInventoryDashboard from "./pages/AdminInventoryDashboard.jsx";
 import AccessDeniedPage from "./pages/AccessDeniedPage.jsx";
 
 function dashboardPathForRole(role) {
+  if (role === "ADMIN") return "/admin/inventory";
   return role === "CONSUMER" ? "/consumer/dashboard" : "/producer/dashboard";
 }
 
@@ -183,6 +185,47 @@ export default function App() {
     );
   }
 
+  if (path === "/admin/inventory") {
+    if (!user) return renderLogin("ADMIN");
+    if (user.role !== "ADMIN") {
+      return (
+        <AccessDeniedPage
+          requiredRole="ADMIN"
+          userRole={user.role}
+          onNavigate={navigate}
+          onLogout={handleLogout}
+        />
+      );
+    }
+    return (
+      <AdminInventoryDashboard
+        user={user}
+        onLogout={handleLogout}
+        onUnauthorized={handleUnauthorized}
+      />
+    );
+  }
+
+  if (path === "/login/admin") {
+    if (user) {
+      return user.role === "ADMIN" ? (
+        <AdminInventoryDashboard
+          user={user}
+          onLogout={handleLogout}
+          onUnauthorized={handleUnauthorized}
+        />
+      ) : (
+        <AccessDeniedPage
+          requiredRole="ADMIN"
+          userRole={user.role}
+          onNavigate={navigate}
+          onLogout={handleLogout}
+        />
+      );
+    }
+    return renderLogin("ADMIN");
+  }
+
   if (path === "/login/producer") {
     if (user) {
       return user.role === "PRODUCER" ? (
@@ -247,6 +290,15 @@ export default function App() {
 
   // Signed-in users visiting "/" or "/login" go straight to their authorized dashboard
   if (user) {
+    if (user.role === "ADMIN") {
+      return (
+        <AdminInventoryDashboard
+          user={user}
+          onLogout={handleLogout}
+          onUnauthorized={handleUnauthorized}
+        />
+      );
+    }
     return user.role === "CONSUMER" ? (
       <ConsumerDashboard
         user={user}

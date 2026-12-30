@@ -45,6 +45,14 @@ const EMPTY_ANALYTICS = {
     sampleCount: 0,
   },
   statusBreakdown: { PROCESSED: 0, PENDING: 0, FAILED: 0 },
+  orderStatusBreakdown: {
+    PENDING: 0,
+    PUBLISHED: 0,
+    PROCESSING: 0,
+    COMPLETED: 0,
+    FAILED: 0,
+    TOTAL: 0,
+  },
   eventsOverTime: [],
   ordersByProducer: [],
   producers: [],
@@ -365,7 +373,16 @@ export default function ConsumerDashboard({ user, onLogout, onUnauthorized }) {
     },
   }[activePage];
 
-  const { summary, processingMetrics, statusBreakdown, eventsOverTime, ordersByProducer, producers, recentActivity } = analytics;
+  const {
+    summary,
+    processingMetrics,
+    statusBreakdown,
+    orderStatusBreakdown = { PENDING: 0, PUBLISHED: 0, PROCESSING: 0, COMPLETED: 0, FAILED: 0, TOTAL: 0 },
+    eventsOverTime,
+    ordersByProducer,
+    producers,
+    recentActivity,
+  } = analytics;
   const hasActiveFilters =
     searchQuery.trim() !== "" || statusFilter !== "ALL" || producerFilter !== "all";
 
@@ -627,6 +644,43 @@ export default function ConsumerDashboard({ user, onLogout, onUnauthorized }) {
                 <div className="stat-value">{summary.failedEvents}</div>
                 <div className="stat-meta">
                   Avg latency: {processingMetrics.sampleCount > 0 ? `${processingMetrics.avgMs} ms` : "--"}
+                </div>
+              </div>
+            </section>
+
+            <section className="card section-gap" aria-label="Order lifecycle status">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Order Processing Pipeline</h2>
+                  <p className="card-subtitle">
+                    Live database status across incoming, pending, processing, completed, and failed orders.
+                  </p>
+                </div>
+              </div>
+              <div className="pipeline-strip">
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Incoming Total</span>
+                  <strong className="pipeline-val">{orderStatusBreakdown.TOTAL ?? 0}</strong>
+                </div>
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Pending (Outbox)</span>
+                  <strong className="pipeline-val">{orderStatusBreakdown.PENDING ?? 0}</strong>
+                </div>
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Published (Kafka)</span>
+                  <strong className="pipeline-val">{orderStatusBreakdown.PUBLISHED ?? 0}</strong>
+                </div>
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Processing</span>
+                  <strong className="pipeline-val">{orderStatusBreakdown.PROCESSING ?? 0}</strong>
+                </div>
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Completed</span>
+                  <strong className="pipeline-val text-blue">{orderStatusBreakdown.COMPLETED ?? 0}</strong>
+                </div>
+                <div className="pipeline-item">
+                  <span className="pipeline-label">Failed (DLT)</span>
+                  <strong className="pipeline-val text-red">{orderStatusBreakdown.FAILED ?? 0}</strong>
                 </div>
               </div>
             </section>

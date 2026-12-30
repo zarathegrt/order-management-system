@@ -1,6 +1,7 @@
 package com.example.order_service;
 
 import com.example.order_service.entity.OrderStatus;
+import com.example.order_service.entity.Product;
 import com.example.order_service.entity.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -40,6 +41,10 @@ public class Order {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "product_id")
+    private Product productRef;
+
     @Column(name = "product", nullable = false, length = 200)
     private String product;
 
@@ -69,6 +74,12 @@ public class Order {
 
     @Column(name = "kafka_error", length = 1000)
     private String kafkaError;
+
+    @Column(name = "stock_restored", nullable = false)
+    private boolean stockRestored = false;
+
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -183,6 +194,30 @@ public class Order {
 
     public void setKafkaError(String kafkaError) {
         this.kafkaError = kafkaError;
+    }
+
+    public Product getProductRef() {
+        return productRef;
+    }
+
+    public void setProductRef(Product productRef) {
+        this.productRef = productRef;
+    }
+
+    public boolean isStockRestored() {
+        return stockRestored;
+    }
+
+    public void setStockRestored(boolean stockRestored) {
+        this.stockRestored = stockRestored;
+    }
+
+    public Instant getCancelledAt() {
+        return cancelledAt;
+    }
+
+    public void setCancelledAt(Instant cancelledAt) {
+        this.cancelledAt = cancelledAt;
     }
 
     public Instant getCreatedAt() {

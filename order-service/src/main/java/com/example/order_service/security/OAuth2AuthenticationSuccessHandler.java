@@ -70,6 +70,8 @@ public class OAuth2AuthenticationSuccessHandler implements AuthenticationSuccess
 
             if (user.getRole() == null) {
                 response.sendRedirect(frontendUrl + "/complete-google-signup");
+            } else if (user.getRole() == Role.ADMIN) {
+                response.sendRedirect(frontendUrl + "/admin/inventory");
             } else if (user.getRole() == Role.PRODUCER) {
                 response.sendRedirect(frontendUrl + "/producer/dashboard");
             } else {

@@ -6,5 +6,6 @@ package com.example.order_service.entity;
  */
 public enum Role {
     PRODUCER,
-    CONSUMER
+    CONSUMER,
+    ADMIN
 }

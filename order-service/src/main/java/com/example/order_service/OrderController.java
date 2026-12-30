@@ -1,7 +1,10 @@
 package com.example.order_service;
 
+import com.example.order_service.dto.BulkOrderRequest;
+import com.example.order_service.dto.BulkOrderResponse;
 import com.example.order_service.dto.CreateOrderRequest;
 import com.example.order_service.dto.OrderResponse;
+import com.example.order_service.entity.OrderStatus;
 import com.example.order_service.security.CustomUserDetails;
 import com.example.order_service.service.OrderService;
 import jakarta.validation.Valid;
@@ -15,6 +18,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -23,8 +27,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * REST controller exposing database-backed order CRUD endpoints for authenticated Producers
- * and publishing confirmed order events to Apache Kafka.
+ * REST controller exposing database-backed single & bulk order endpoints for authenticated Producers.
  */
 @RestController
 @PreAuthorize("hasRole('PRODUCER')")
@@ -39,7 +42,7 @@ public class OrderController {
     }
 
     /**
-     * GET /orders - Retrieve orders belonging to the currently logged-in producer.
+     * GET /orders - Retrieve all orders belonging to the logged-in producer.
      */
     @GetMapping("/orders")
     public List<OrderResponse> getOrders(Authentication authentication) {
@@ -48,9 +51,30 @@ public class OrderController {
     }
 
     /**
-     * POST /orders - Permanently store a new order and wait for Kafka broker confirmation.
-     * Returns 201 Created when Kafka delivery is confirmed, 202 Accepted if stored in DB
-     * while Kafka delivery failed/timed out, or 200 OK when replaying an idempotent request.
+     * GET /orders/paged - Paginated, searchable, and status-filterable orders for large datasets.
+     */
+    @GetMapping("/orders/paged")
+    public Map<String, Object> getPagedOrders(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) OrderStatus status,
+            @RequestParam(required = false) String search,
+            Authentication authentication) {
+        CustomUserDetails producer = requireProducer(authentication);
+        return orderService.getPagedOrdersForProducer(producer.getId(), page, size, status, search);
+    }
+
+    /**
+     * GET /orders/stats - Aggregated order counts and units for the logged-in producer.
+     */
+    @GetMapping("/orders/stats")
+    public Map<String, Object> getOrderStats(Authentication authentication) {
+        CustomUserDetails producer = requireProducer(authentication);
+        return orderService.getProducerStats(producer.getId());
+    }
+
+    /**
+     * POST /orders - Persist a single order + outbox event atomically and dispatch to Kafka asynchronously.
      */
     @PostMapping("/orders")
     public ResponseEntity<OrderResponse> createOrder(
@@ -65,11 +89,32 @@ public class OrderController {
         if (result.duplicate()) {
             return ResponseEntity.ok(result.order());
         }
+        return ResponseEntity.status(HttpStatus.CREATED).body(result.order());
+    }
 
-        HttpStatus status = result.order().kafkaDelivered()
-                ? HttpStatus.CREATED
-                : HttpStatus.ACCEPTED;
-        return ResponseEntity.status(status).body(result.order());
+    /**
+     * POST /orders/bulk - Validate and persist multiple orders + outbox events in one request.
+     * Invalid rows are rejected individually without rejecting valid orders in the batch.
+     */
+    @PostMapping("/orders/bulk")
+    public ResponseEntity<BulkOrderResponse> createBulkOrders(
+            @RequestBody BulkOrderRequest request,
+            Authentication authentication) {
+
+        CustomUserDetails producer = requireProducer(authentication);
+        BulkOrderResponse response = orderService.createBulkOrders(request, producer.getId());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
+    }
+
+    /**
+     * POST /orders/{id}/cancel - Cancel an eligible order and restore reserved stock idempotently.
+     */
+    @PostMapping("/orders/{id}/cancel")
+    public OrderResponse cancelOrder(
+            @PathVariable Long id,
+            Authentication authentication) {
+        CustomUserDetails producer = requireProducer(authentication);
+        return orderService.cancelOrderForProducer(id, producer.getId());
     }
 
     /**

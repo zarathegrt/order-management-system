@@ -1,6 +1,5 @@
 package com.example.order_service;
 
-import com.example.order_service.security.CustomUserDetails;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
@@ -20,7 +19,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Publishes order-created events as structured JSON to the Apache Kafka "orders" topic.
+ * Publishes structured order-created JSON payloads to the Apache Kafka "orders" topic
+ * and verifies live broker health.
  */
 @Service
 public class OrderProducer {
@@ -31,7 +31,6 @@ public class OrderProducer {
     private final ObjectMapper objectMapper;
     private final String bootstrapServers;
 
-    // Track the outcome of the most recent publish attempt for status reporting
     private volatile String lastSentMessage;
     private volatile String lastSentAt;
     private volatile String lastError;
@@ -45,44 +44,7 @@ public class OrderProducer {
         this.bootstrapServers = bootstrapServers;
     }
 
-    /**
-     * Backwards-compatible overload using producer metadata attached to the Order entity.
-     */
-    public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order) {
-        return sendOrderEvent(order, null);
-    }
-
-    /**
-     * Publishes a structured JSON order-created event to the Kafka "orders" topic
-     * containing persisted order ID, order fields, producer identity (no secrets/emails),
-     * and timestamp.
-     */
-    public CompletableFuture<SendResult<String, String>> sendOrderEvent(Order order, CustomUserDetails producer) {
-        Long producerId = producer != null
-                ? producer.getId()
-                : (order.getProducer() != null ? order.getProducer().getId() : null);
-        String producerUsername = producer != null
-                ? producer.getUsername()
-                : (order.getProducer() != null ? order.getProducer().getUsername() : "system");
-        String producerName = producer != null
-                ? producer.getName()
-                : (order.getProducer() != null ? order.getProducer().getName() : "System Producer");
-
-        return sendOrderEvent(
-                order.getId(),
-                order.getProduct(),
-                order.getQuantity(),
-                producerId,
-                producerUsername,
-                producerName,
-                order.getCreatedAt()
-        );
-    }
-
-    /**
-     * Publishes a structured JSON order-created event without requiring an open Hibernate session.
-     */
-    public CompletableFuture<SendResult<String, String>> sendOrderEvent(
+    public String buildOrderPayloadJson(
             Long orderId,
             String product,
             int quantity,
@@ -108,50 +70,36 @@ public class OrderProducer {
         envelope.put("createdAt", (createdAt != null ? createdAt : Instant.now()).toString());
         envelope.put("message", summary);
 
-        String payload;
         try {
-            payload = objectMapper.writeValueAsString(envelope);
+            return objectMapper.writeValueAsString(envelope);
         } catch (Exception ex) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("Failed to serialize order event payload: " + ex.getMessage(), ex)
-            );
+            throw new IllegalStateException("Failed to serialize order event payload: " + ex.getMessage(), ex);
         }
+    }
 
-        String key = String.valueOf(orderId);
+    /**
+     * Sends an already-serialized outbox payload to Kafka using the order ID as partition key.
+     */
+    public CompletableFuture<SendResult<String, String>> sendRawPayload(
+            String topic,
+            String key,
+            String payloadJson) {
+
         CompletableFuture<SendResult<String, String>> future;
         try {
-            future = kafkaTemplate.send(TOPIC, key, payload);
+            future = kafkaTemplate.send(topic, key, payloadJson);
         } catch (Exception ex) {
             lastError = ex.getMessage();
-            System.err.printf(
-                    "[Kafka] Immediate failure sending message to topic '%s': %s | Error: %s%n",
-                    TOPIC,
-                    summary,
-                    ex.getMessage()
-            );
             return CompletableFuture.failedFuture(ex);
         }
 
         future.whenComplete((result, ex) -> {
             if (ex == null) {
-                lastSentMessage = summary;
+                lastSentMessage = "Order key=" + key;
                 lastSentAt = Instant.now().toString();
                 lastError = null;
-                System.out.printf(
-                        "[Kafka] Message sent to topic '%s' (partition=%d, offset=%d): %s%n",
-                        TOPIC,
-                        result.getRecordMetadata().partition(),
-                        result.getRecordMetadata().offset(),
-                        summary
-                );
             } else {
                 lastError = ex.getMessage();
-                System.err.printf(
-                        "[Kafka] Failed to send message to topic '%s': %s | Error: %s%n",
-                        TOPIC,
-                        summary,
-                        ex.getMessage()
-                );
             }
         });
 
@@ -160,7 +108,6 @@ public class OrderProducer {
 
     /**
      * Verifies real broker connectivity using a short-lived AdminClient check.
-     * The frontend uses this so it never claims Kafka is connected without verification.
      */
     public Map<String, Object> checkKafkaStatus() {
         Map<String, Object> status = new LinkedHashMap<>();

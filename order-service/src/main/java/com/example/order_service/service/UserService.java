@@ -31,6 +31,12 @@ public class UserService {
 
     @Transactional
     public User registerLocalUser(RegisterRequest request) {
+        if (request.getRole() == Role.ADMIN) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Administrator accounts cannot be self-registered."
+            );
+        }
         String normalizedUsername = request.getUsername().trim().toLowerCase(Locale.ROOT);
         String normalizedEmail = request.getEmail().trim().toLowerCase(Locale.ROOT);
 
@@ -119,6 +125,12 @@ public class UserService {
      */
     @Transactional
     public User assignRoleOnce(Long userId, Role role) {
+        if (role == Role.ADMIN) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Administrator role cannot be self-assigned."
+            );
+        }
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User account not found."));
 

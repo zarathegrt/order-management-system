@@ -47,12 +47,13 @@ export default function LoginPage({
   const [submitting, setSubmitting] = useState(false);
 
   const isConsumer = role === "CONSUMER";
-  const roleLabel = isConsumer ? "Consumer" : "Producer";
+  const isAdmin = role === "ADMIN";
+  const roleLabel = isAdmin ? "Admin" : isConsumer ? "Consumer" : "Producer";
   const signupPath = isConsumer ? "/signup/consumer" : "/signup/producer";
 
-  // Keep selected role in sync when routed directly to /login/producer or /login/consumer
+  // Keep selected role in sync when routed directly to /login/producer, /login/consumer, or /login/admin
   useEffect(() => {
-    if (initialRole === "PRODUCER" || initialRole === "CONSUMER") {
+    if (initialRole === "PRODUCER" || initialRole === "CONSUMER" || initialRole === "ADMIN") {
       setRole(initialRole);
     }
   }, [initialRole]);
@@ -153,15 +154,24 @@ export default function LoginPage({
   };
 
   return (
-    <AuthLayout subtitle="Sign in to continue to OrderFlow." onNavigate={onNavigate}>
-      <div className="auth-role-wrap">
-        <RoleToggle
-          value={role}
-          onChange={handleRoleChange}
-          disabled={submitting}
-          ariaLabel="Sign in as Producer or Consumer"
-        />
-      </div>
+    <AuthLayout
+      subtitle={
+        isAdmin
+          ? "Sign in with an Administrator account to manage OrderFlow inventory."
+          : "Sign in to continue to OrderFlow."
+      }
+      onNavigate={onNavigate}
+    >
+      {!isAdmin && (
+        <div className="auth-role-wrap">
+          <RoleToggle
+            value={role}
+            onChange={handleRoleChange}
+            disabled={submitting}
+            ariaLabel="Sign in as Producer or Consumer"
+          />
+        </div>
+      )}
 
       {flashMessage && (
         <div className="alert alert-success auth-alert" role="status">
@@ -289,16 +299,47 @@ export default function LoginPage({
       )}
 
       <div className="auth-links">
-        <p>
-          Don&apos;t have an account?{" "}
-          <button
-            type="button"
-            className="text-link"
-            onClick={() => onNavigate(signupPath)}
-          >
-            Sign up
-          </button>
-        </p>
+        {isAdmin ? (
+          <p>
+            Producer or Consumer?{" "}
+            <button
+              type="button"
+              className="text-link"
+              onClick={() => {
+                setRole("PRODUCER");
+                onNavigate("/login/producer");
+              }}
+            >
+              Back to User Sign In
+            </button>
+          </p>
+        ) : (
+          <>
+            <p>
+              Don&apos;t have an account?{" "}
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => onNavigate(signupPath)}
+              >
+                Sign up
+              </button>
+            </p>
+            <p className="auth-admin-link-row">
+              Inventory administrator?{" "}
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setRole("ADMIN");
+                  onNavigate("/login/admin");
+                }}
+              >
+                Admin Sign In
+              </button>
+            </p>
+          </>
+        )}
       </div>
     </AuthLayout>
   );

@@ -139,6 +139,10 @@ public class SecurityConfig {
                     }
                     // Only newly authenticated Google users (with role = null) may call this
                     auth.requestMatchers(HttpMethod.POST, "/api/auth/google/select-role").authenticated()
+                            // Admin-only inventory management routes
+                            .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                            // Active product catalogue for Producers and Admins
+                            .requestMatchers(HttpMethod.GET, "/api/products", "/api/products/**").hasAnyRole("PRODUCER", "ADMIN")
                             // Producer-only routes
                             .requestMatchers("/orders", "/orders/**", "/api/producer/**").hasRole("PRODUCER")
                             // Consumer-only routes (SSE stream + history + status)
